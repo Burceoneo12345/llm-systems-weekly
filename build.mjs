@@ -58,6 +58,16 @@ for (const file of files) {
       throw new Error(`${file}「${story.title}」缺少日期、来源、状态、主题或正文`);
     }
     const kind = status === "已合并" ? "PR" : status === "未合并" ? "待合并 PR" : source === "arXiv" || status.endsWith("论文") ? "论文" : status.includes("发布") ? "版本发布" : "";
+    // Preserve editions archived under the earlier preprint policy.
+    if (issue.date > "2026-12-21" && (kind === "论文" || /预印本|修订版|录用|会议|期刊/.test(status))) {
+      const evidence = story.body.flatMap(block => block.tokens ?? [])
+        .find(token => token.type === "link" && token.text === "录用依据");
+      if (status !== "CCF A 类会议论文" || !/^.+\s\d{4}$/.test(source) || /arxiv|workshop|findings/i.test(source) ||
+          !/^https:\/\//.test(evidence?.href) || /(^|\.)arxiv\.org$/i.test(new URL(evidence.href).hostname) ||
+          /doi\.org\/10\.48550\/arxiv\./i.test(evidence.href)) {
+        throw new Error(`${file}「${story.title}」需要会议名和年份、CCF A 类会议论文状态及官方录用依据链接`);
+      }
+    }
     Object.assign(story, { date, source, status, topics, kind });
   }
   const lead = issue.stories[0];

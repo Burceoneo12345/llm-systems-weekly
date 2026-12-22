@@ -76,17 +76,17 @@ def rank(item):
 
 def external_url(value):
     url = urlsplit(value)
-    return url.scheme == "https" and url.netloc in PUBLISHERS | {"arxiv.org", "github.com"} and not re.search(r"[\s()<>]", value)
+    return url.scheme == "https" and url.netloc in PUBLISHERS | {"github.com"} and not re.search(r"[\s()<>]", value)
 
 
 STANDARD = 5  # score a candidate needs before the bar is relaxed to fill an issue
 
 
 def _ranked(group):
-    """Prioritize CCF A papers, then rank by engineering score and rotate sources."""
+    """Rank by engineering score and rotate sources."""
     rest, counts, chosen, watched = list(group), {}, [], False
     while rest:
-        item = max(rest, key=lambda c: (bool(c.get("ccf_a")), c["score"] >= STANDARD,
+        item = max(rest, key=lambda c: (c["score"] >= STANDARD,
                                         c["score"] - 8 * counts.get(c["source"], 0), c["date"], c["url"]))
         rest.remove(item)
         # One open PR per issue; it moves to the end after selection.
@@ -130,7 +130,6 @@ def collect(bundle, until):
     edition = end.date().isoformat()
     archive = []
     seen = set()
-    archived_versions = {}
     for path in sorted(REPORTS.glob("????-??-??.md")):
         text = path.read_text()
         span = COVERAGE.search(text)
@@ -140,12 +139,7 @@ def collect(bundle, until):
         saved = re.search(r"^<!-- pending-sources (.+) -->$", text, re.M)
         archive.append((begin, stop, json.loads(saved[1]) if saved else {}))
         for url in re.findall(r"\]\((https://[^)\s]+)\)", text):
-            key = paper_key(url)
-            version = re.search(r"v(\d+)(?:#|$)", url) if key.startswith("https://arxiv.org/abs/") else None
-            if version:
-                archived_versions[key] = max(archived_versions.get(key, 0), int(version[1]))
-            else:
-                seen.add(key)
+            seen.add(paper_key(url))
     if (REPORTS / f"{edition}.md").exists():
         print(f"{edition} 已存在，保留已发布内容")
         return
@@ -183,13 +177,14 @@ def collect(bundle, until):
         print(f"来源暂缺 {failure}")
     candidates = []
     since = paper_since(end)
-    notes.insert(0, f"论文回看 {since:%Y-%m-%d} 至 {end:%Y-%m-%d}，优先收录 CCF 目录中的 A 类会议和 A 类期刊论文。")
-    # Prefer the published record when multiple sources return the same paper.
-    discovered.sort(key=lambda c: (bool(c.get("ccf_a")), "ccf_a" in c, c["date"]), reverse=True)
+    notes.insert(0, f"论文回看 {since:%Y-%m-%d} 至 {end:%Y-%m-%d}，只收录 CCF A 类会议主会长文，逐篇核验并附官方录用依据。")
+    discovered.sort(key=lambda c: c["date"], reverse=True)
     paper_titles = set()
     for item in discovered:
         event = parsed(item["date"])
         paper = is_paper(item)
+        if paper and (item["status"] != "CCF A 类会议论文" or not item.get("ccf_a")):
+            continue
         in_window = since <= event <= end if paper else starts["github"] < event <= end
         keys = {paper_key(item["url"])}
         if item.get("preprint"):
@@ -197,14 +192,7 @@ def collect(bundle, until):
         title = re.sub(r"[\W_]+", "", item["title"].casefold())
         if not in_window or keys & seen or not external_url(item["url"]) or (paper and title in paper_titles):
             continue
-        prior = max((archived_versions.get(key, 0) for key in keys), default=0)
-        if prior:
-            version = re.search(r"v(\d+)$", item["url"]) if item["source"] == "arXiv" else None
-            if not version or int(version[1]) <= prior:
-                continue
         score, topics = rank(item)
-        if item.get("index_day"):
-            score -= 3
         if score > 0:
             seen.update(keys)
             if paper:

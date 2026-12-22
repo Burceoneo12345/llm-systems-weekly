@@ -28,8 +28,8 @@ class SourceCoverageTest(unittest.TestCase):
         pr = {"url": "https://github.com/huggingface/trl/pull/1", "title": "AsyncGRPO rollout training",
               "source": "TRL", "status": "已合并", "body": "Batch training rollouts.",
               "date": "2026-11-24T18:00:00Z"}
-        paper = {"url": "https://arxiv.org/abs/2611.00001v1", "title": "Quantization for LLM inference",
-                 "source": "arXiv", "status": "预印本 v1", "body": "Low-precision model serving.",
+        paper = {"url": "https://doi.org/10.1234/accepted", "title": "Quantization for LLM inference",
+                 "source": "OSDI", "status": "CCF A 类会议论文", "ccf_a": True, "body": "Low-precision model serving.",
                  "date": "2026-11-23T11:00:00Z"}
         with tempfile.TemporaryDirectory() as directory:
             reports = Path(directory)
@@ -65,12 +65,13 @@ class SourceCoverageTest(unittest.TestCase):
                 digest.collect(bundle, "2026-11-25T09:00:00+08:00")
             self.assertFalse(bundle.exists())
 
-    def test_yearly_search_skips_archived_versions_and_keeps_a_new_revision(self):
+    def test_archived_preprint_excludes_revisions_and_the_same_conference_paper(self):
         paper = {"url": "https://arxiv.org/abs/2603.00001v1", "title": "LLM inference quantization",
                  "source": "arXiv", "status": "预印本 v1", "body": "Low-precision LLM inference.",
                  "date": "2026-03-01T12:00:00Z"}
         revised = dict(paper, url=paper["url"][:-1] + "3", status="修订版", date="2026-11-24T12:00:00Z")
-        other = dict(paper, url="https://arxiv.org/abs/2603.00002v1", title="Quantization for LLM serving")
+        other = dict(paper, url="https://doi.org/10.1234/duplicate", source="OSDI", status="CCF A 类会议论文",
+                     ccf_a=True, preprint="https://arxiv.org/abs/2603.00002", title="Quantization for LLM serving")
         with tempfile.TemporaryDirectory() as directory, patch.object(digest, "REPORTS", Path(directory)), \
              patch.object(digest, "collect_papers", return_value=[paper, revised, other]), \
              patch.object(digest, "collect_upstream", return_value=[]):
@@ -80,4 +81,4 @@ class SourceCoverageTest(unittest.TestCase):
                 "[原文](https://arxiv.org/abs/2603.00001v2) · [原文](https://arxiv.org/abs/2603.00002v1)")
             bundle = reports / "sources.json"
             digest.collect(bundle, "2026-11-26T09:00:00+08:00")
-            self.assertEqual([item["url"] for item in json.loads(bundle.read_text())["items"]], [revised["url"]])
+            self.assertEqual(json.loads(bundle.read_text())["items"], [])

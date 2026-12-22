@@ -243,7 +243,6 @@ def _published_papers(start, end):
               "llm-serving|gpu-kernels|reinforcement-learning-from-human-feedback")
     found, failures = {}, []
     filters = [(name, f"primary_location.source.id:{source_id}") for source_id, name in CCF_A_VENUES.items()]
-    filters.append(("其他会刊", "primary_location.source.type:journal|conference"))
     for label, venue_filter in filters:
         params = {"filter": f"{dates},{topics},{venue_filter}", "per_page": 100, "page": 1,
                   "select": "display_name,doi,type,publication_date,primary_location,locations,abstract_inverted_index"}
@@ -253,7 +252,7 @@ def _published_papers(start, end):
             while True:
                 page = json.loads(_read("https://api.openalex.org/works?" + urlencode(params)))
                 works.extend(page["results"])
-                if label == "其他会刊" or len(page["results"]) < params["per_page"] or len(works) >= page["meta"]["count"]:
+                if len(page["results"]) < params["per_page"] or len(works) >= page["meta"]["count"]:
                     break
                 params["page"] += 1
         except (OSError, HTTPException, ValueError, KeyError) as error:
@@ -261,10 +260,10 @@ def _published_papers(start, end):
         for work in works:
             location = work.get("primary_location") or {}
             source = location.get("source") or {}
-            kind = {"conference": "会议论文", "journal": "期刊论文"}.get(source.get("type"))
-            if not kind or not location.get("is_published"):
+            venue = CCF_A_VENUES.get((source.get("id") or "").rsplit("/", 1)[-1])
+            if not venue or source.get("type") != "conference" or not location.get("is_published"):
                 continue
-            if work["type"] not in {"article", "conference-paper", "proceedings-article", "journal-article"}:
+            if work["type"] not in {"article", "conference-paper", "proceedings-article"}:
                 continue
             when = datetime.fromisoformat(work["publication_date"]).replace(tzinfo=end.tzinfo)
             if not start <= when <= end:
@@ -283,16 +282,12 @@ def _published_papers(start, end):
             body = " ".join(word for _, word in sorted((pos, word) for word, positions in index.items() for pos in positions))
             if not body or not _relevant(title, body):
                 continue
-            venue = CCF_A_VENUES.get(source["id"].rsplit("/", 1)[-1])
             track = location.get("raw_source_name") or ""
-            satellite = kind == "会议论文" and re.search(
-                r"\b(?:workshops?|findings|companion|short papers?|demos?|demonstrations?|posters?|technical briefs?)\b",
-                track, re.I)
-            ccf_a = bool(venue and not satellite)
+            if re.search(r"\b(?:workshops?|findings|companion|short papers?|demos?|demonstrations?|"
+                         r"posters?|technical briefs?|summar(?:y|ies))\b", track, re.I):
+                continue
             paper = {"title": title, "body": body[:2200], "url": url, "date": when.isoformat(),
-                     "source": track if satellite else venue or source["display_name"],
-                     "status": ("CCF A 类" if ccf_a else "") + kind,
-                     "ccf_a": ccf_a}
+                     "source": venue, "status": "CCF A 类会议论文", "ccf_a": True}
             for copy in work.get("locations") or []:
                 key = paper_key(copy.get("landing_page_url") or "")
                 if key.startswith("https://arxiv.org/abs/") and ARXIV_ID.fullmatch(key.split("/abs/")[1]):
@@ -340,8 +335,10 @@ def collect_papers(start, end):
     since = paper_since(end)
     results, failures = [], []
     warning = AnnualPaperWarning
-    feeds = [("会刊论文", _published_papers, since), ("arXiv 年度检索", _annual_preprints, since),
-             ("arXiv 近期版本", _recent_preprints, max(start, since))]
+    feeds = [("主会论文", _published_papers, since)]
+    if CATEGORIES:
+        feeds.extend([("arXiv 年度检索", _annual_preprints, since),
+                      ("arXiv 近期版本", _recent_preprints, max(start, since))])
     for label, collect, begin in feeds:
         try:
             results.extend(collect(begin, end))

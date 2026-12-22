@@ -78,6 +78,13 @@ assert digest.rank(dict(item, title="GEMM kernels for ExampleChip", source="arXi
 """
             subprocess.run([sys.executable, "-c", check], cwd=checkout / "scripts", check=True)
 
+    def test_current_prompt_only_queries_main_conference_sources(self):
+        with patch.object(papers, "_read", return_value=b'{"results":[]}') as api:
+            papers.collect_papers(datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 2, tzinfo=timezone.utc))
+        self.assertGreater(api.call_count, 0)
+        self.assertTrue(all("primary_location.source.id" in call.args[0] for call in api.call_args_list))
+        self.assertNotIn("TPDS", papers.CCF_A_VENUES.values())
+
     def test_publication_venue_and_date_come_from_the_published_record(self):
         start, end = datetime(2025, 11, 26, tzinfo=timezone.utc), datetime(2026, 11, 26, tzinfo=timezone.utc)
         title = "Quantization for LLM inference"
@@ -94,7 +101,7 @@ assert digest.rank(dict(item, title="GEMM kernels for ExampleChip", source="arXi
         with patch.object(papers, "CCF_A_VENUES", {"S1": "TestConf", "S2": "TestJournal"}), \
              patch.object(papers, "_read", return_value=json.dumps({"results": works}).encode()):
             selected = papers._published_papers(start, end)
-        self.assertEqual([p["status"] for p in selected], ["CCF A 类会议论文", "会议论文", "CCF A 类期刊论文"])
+        self.assertEqual([p["status"] for p in selected], ["CCF A 类会议论文"])
         self.assertEqual(selected[0]["preprint"], "https://arxiv.org/abs/2601.00001")
         leap = datetime(2024, 2, 29, 9, tzinfo=timezone.utc)
         self.assertEqual(papers.paper_since(leap), datetime(2023, 2, 28, tzinfo=timezone.utc))
@@ -216,8 +223,8 @@ class BalancedSelectionTest(unittest.TestCase):
 
     @staticmethod
     def paper(number, score):
-        return {"url": f"https://arxiv.org/abs/2611.{number:05d}v1", "title": f"paper {number}", "source": "arXiv",
-                "status": "预印本 v1", "body": "", "date": "2026-11-24T18:00:00Z", "score_hint": score}
+        return {"url": f"https://doi.org/10.1234/{number}", "title": f"paper {number}", "source": "OSDI",
+                "status": "CCF A 类会议论文", "ccf_a": True, "body": "", "date": "2026-11-24T18:00:00Z", "score_hint": score}
 
     def select(self, items):
         with tempfile.TemporaryDirectory() as directory:
@@ -237,7 +244,7 @@ class BalancedSelectionTest(unittest.TestCase):
         papers = [self.paper(n, 35 - n) for n in range(20)]
         selected, notes = self.select(code + papers)
         self.assertEqual(len(selected), 30)
-        self.assertEqual(sum(item["source"] == "arXiv" for item in selected), 15)
+        self.assertEqual(sum(digest.is_paper(item) for item in selected), 15)
         # Both open PRs outscore the merged work, yet only the first is kept and it goes last.
         self.assertEqual(selected[0]["url"], "https://github.com/vllm-project/vllm/pull/2")
         self.assertEqual(selected[-1]["url"], "https://github.com/vllm-project/vllm/pull/0")
@@ -249,29 +256,27 @@ class BalancedSelectionTest(unittest.TestCase):
     def test_short_class_is_topped_up_from_the_other_and_noted(self):
         selected, notes = self.select([self.paper(1, 15), self.paper(2, 14)] + [self.code(n, 50 - n) for n in range(32)])
         self.assertEqual(len(selected), 30)
-        self.assertEqual(sum(item["source"] == "arXiv" for item in selected), 2)
+        self.assertEqual(sum(digest.is_paper(item) for item in selected), 2)
         self.assertTrue(any("未能做到各半" in note for note in notes))
 
-    def test_annual_papers_prefer_ranked_venues_without_extending_the_code_window(self):
-        preprints = [self.paper(n, 20 + n) for n in range(18)]
-        published = dict(self.paper(18, 6), date="2025-11-26T00:00:00+08:00", status="CCF A 类期刊论文",
-                         url="https://doi.org/10.1234/annual", source="TPDS", ccf_a=True, preprint=preprints[-1]["url"])
-        old = dict(published, date="2025-11-25T23:59:59+08:00", url="https://doi.org/10.1234/old", title="older")
-        future = dict(published, date="2026-11-26T09:01:00+08:00", url="https://doi.org/10.1234/future", title="future")
+    def test_unqualified_papers_never_fill_slots_or_extend_the_code_window(self):
+        preprint = dict(self.paper(1, 100), url="https://arxiv.org/abs/2601.00001v1", source="arXiv",
+                        status="预印本 v1", ccf_a=False)
+        journal = dict(self.paper(2, 100), source="TPDS", status="CCF A 类期刊论文")
+        workshop = dict(self.paper(3, 100), source="OSDI Workshop", status="会议论文", ccf_a=False)
+        published = dict(self.paper(4, 6), date="2025-11-26T00:00:00+08:00")
+        old = dict(self.paper(5, 100), date="2025-11-25T23:59:59+08:00")
+        future = dict(self.paper(6, 100), date="2026-11-26T09:01:00+08:00")
         old_pr = dict(self.code(19, 100), date="2026-03-10T00:00:00Z")
-        selected, _ = self.select(preprints + [published, old, future, old_pr] + [self.code(n, 20) for n in range(15)])
-        links = [item["url"] for item in selected]
-        self.assertIn(published["url"], links)
-        self.assertEqual(len(links), 30)
-        for rejected in (preprints[-1], old, future, old_pr):
-            self.assertNotIn(rejected["url"], links)
+        selected, _ = self.select([preprint, journal, workshop, published, old, future, old_pr])
+        self.assertEqual([item["url"] for item in selected], [published["url"]])
 
     def test_lower_ranked_candidates_fill_a_short_class_before_topping_up(self):
         items = ([self.code(n, 40 - n) for n in range(13)] + [self.paper(n, 35 - n) for n in range(13)]
                  + [self.code(n, 3) for n in range(20, 24)] + [self.paper(n, 4) for n in range(20, 24)])
         selected, notes = self.select(items)
         self.assertEqual(len(selected), 30)
-        self.assertEqual(sum(item["source"] == "arXiv" for item in selected), 15)
+        self.assertEqual(sum(digest.is_paper(item) for item in selected), 15)
         self.assertEqual(sum(item["score"] < digest.STANDARD for item in selected), 4)
         self.assertTrue(any("30 条" in note and "排名靠后" in note for note in notes))
         self.assertFalse(any("未能做到各半" in note for note in notes))

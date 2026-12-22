@@ -11,14 +11,14 @@ if not size:
 ISSUE_SIZE = int(size[1])
 method = prompt.partition("\n## 检索方法\n")[2].split("\n## ", 1)[0]
 CATEGORIES = tuple(dict.fromkeys(re.findall(r"\b([a-z][a-z-]+)\.([A-Z]{2})\b", method, re.ASCII)))
-if not CATEGORIES:
-    raise ValueError("PROMPT.md 的检索方法缺少 arXiv 分类")
 
-venue_lines = re.findall(r"^- A 类(?:会议|期刊).*$", method, re.M)
+venue_lines = re.findall(r"^- A 类会议主会.*$", method, re.M)
 CCF_A_VENUES = {
     source_id: label for label, source_id in
     re.findall(r"\[([^\]\n]+)\]\(https://openalex\.org/(S\d+)\)", "\n".join(venue_lines))
 }
+if not CCF_A_VENUES:
+    raise ValueError("PROMPT.md 的检索方法缺少 A 类会议主会")
 
 rows = dict(re.findall(r"^\|[ \t]*([^|\n]+?)[ \t]*\|[ \t]*([^|\n]+?)[ \t]*\|[ \t]*$", method, re.M))
 KEYWORDS = {}
