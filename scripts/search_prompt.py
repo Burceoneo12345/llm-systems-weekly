@@ -13,12 +13,18 @@ method = prompt.partition("\n## 检索方法\n")[2].split("\n## ", 1)[0]
 CATEGORIES = tuple(dict.fromkeys(re.findall(r"\b([a-z][a-z-]+)\.([A-Z]{2})\b", method, re.ASCII)))
 
 venue_lines = re.findall(r"^- A 类(?:会议主会|期刊).*$", method, re.M)
+# A conference can have an official list before it has an OpenAlex source ID.
+CONFERENCES = [
+    re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", name.strip())
+    for line in venue_lines if line.startswith("- A 类会议主会包括")
+    for name in line.partition("包括")[2].rstrip("。").split("、") if name.strip()
+]
 CCF_A_VENUES = {
     source_id: label for label, source_id in
     re.findall(r"\[([^\]\n]+)\]\(https://openalex\.org/(S\d+)\)", "\n".join(venue_lines))
 }
-if not CCF_A_VENUES:
-    raise ValueError("PROMPT.md 的检索方法缺少 A 类会刊来源")
+if not CONFERENCES:
+    raise ValueError("PROMPT.md 的检索方法缺少 A 类会议主会来源")
 
 rows = dict(re.findall(r"^\|[ \t]*([^|\n]+?)[ \t]*\|[ \t]*([^|\n]+?)[ \t]*\|[ \t]*$", method, re.M))
 KEYWORDS = {}

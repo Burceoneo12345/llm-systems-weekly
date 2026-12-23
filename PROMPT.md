@@ -20,7 +20,13 @@
 
 逐篇核对标题、作者、会刊名称、年份和论文类型。会议论文须附主会官网录用名单、正式论文集或会议在 OpenReview 上公开的录用决定。期刊论文须附期刊或出版社的正式论文页、在线优先发表页或明确标注已录用的官方记录。仅有投稿页、作者自述或检索平台标签，无法核实正式录用的，一律排除。正文和补充链接均不引用 arXiv 等预印本。
 
-用 OpenAlex 按下列会刊检索已发表论文，另查会议、期刊及出版社官网，补齐已录用未出版的论文和其他符合条件的工作。
+**所有顶会先查官网。** 逐会查当届官网的正式录用名单（Accepted Papers），覆盖各轮次和已提前公布录用结果的下一届。没有单列名单时，查主会正式论文集、官网主会议程或会议公开的 OpenReview 录用决定。先遍历完整名单，再筛主题，不能从 OpenAlex 已收录的论文反推检索范围。官网入口见[检索脚本](https://github.com/Burceoneo12345/llm-systems-weekly/blob/main/scripts/conferences.py)。新增会议也按此顺序查。
+
+核对主会轨道和论文类型。NeurIPS、ICML 等会议的 Poster、Spotlight、Oral 是展示形式，须同时确认主会正式录用决定。ACL 主会名单要对照官方长文卷。仅有条件录用、初步议程或日期不明的条目须另查最终记录，不能用报告日代替录用日。期刊直接核对期刊或出版社官网。
+
+**OpenAlex 仅作补查。** 完成逐会官网检索后，再用下列 OpenAlex 链接补充 DOI、摘要、发表日期和遗漏线索。同一论文合并来源，保留官方录用依据。官网访问失败或名单不完整时，记录会议、届次和缺口，改查其他官方渠道。仅在 OpenAlex 命中的会议论文必须回查官网，未核实不得入选。
+
+查看候选 JSON 时，连同 `items` 一起检查 `paper_reserve` 中未进入初选的官网论文，避免漏掉尚无索引摘要的工作。`paper_review` 单列待核实线索，核实前不计入论文篇数。
 
 - A 类会议主会包括 [OSDI](https://openalex.org/S4306420647)、[SOSP](https://openalex.org/S7407089168)、[EuroSys](https://openalex.org/S4306418317)、[ASPLOS](https://openalex.org/S7407086669)、[ISCA](https://openalex.org/S4393916863)、[HPCA](https://openalex.org/S4210184388)、[MICRO](https://openalex.org/S4210171338)、[PPoPP](https://openalex.org/S4306417578)、[NeurIPS](https://openalex.org/S4363606243)、[ICML](https://openalex.org/S4306419644)、[ACL](https://openalex.org/S4393915740)。
 - A 类期刊包括 [TPDS](https://openalex.org/S97130795)、[TC](https://openalex.org/S157670870)、[TOCS](https://openalex.org/S193109227)、[TACO](https://openalex.org/S26056741)、[JMLR](https://openalex.org/S118988714)。

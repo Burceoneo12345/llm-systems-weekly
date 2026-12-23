@@ -1,10 +1,11 @@
-"""Discover published ML systems papers and versioned arXiv preprints."""
+"""Find official conference papers first, then supplement with publication metadata."""
 
 import json
 import re
 import time
 import warnings
 from calendar import monthrange
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -14,7 +15,8 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
-from search_prompt import CATEGORIES, CCF_A_VENUES, KEYWORDS
+from conferences import LISTS, official_list, title_key
+from search_prompt import CATEGORIES, CCF_A_VENUES, CONFERENCES, KEYWORDS
 
 
 # A paper is relevant when it names a model family and a systems concern, a rollout
@@ -25,7 +27,8 @@ MODEL = re.compile(r"\b(?:[lv]lms?|language models?|reasoning models?|transforme
                    r"rlhf|rlvr|grpo|dapo|ppo|gspo|\brl\b|reward models?|vllm|sglang|megatron)\b", re.I)
 SYSTEM = re.compile(r"\b(?:quantiz\w*|quantis\w*|(?:low|mixed).precision|[2468][ -]?bits?|"
                     r"(?:nv|mx)?fp[468]|int[248]|nf4|w4a\d+|a\d+w4|microscaling|block[ -]?scal\w*|"
-                    r"master weights?|optimizer states?|weight sync\w*|weight compression|"
+                    r"master weights?|optimizer states?|weight sync\w*|weight compression|weight transfer|"
+                    r"load balancing|training emulation|distributed inference|"
                     r"kv.cache\w*|key.value cach\w*|speculative decod\w*|prefill|continuous batching|paged|"
                     r"(?:model|llm|inference) serving|serving (?:systems?|llms?|latency|throughput|workloads?)|"
                     r"inference engines?|"
@@ -50,7 +53,8 @@ KERNEL = re.compile(r"\b(?:gemm|matmul|matrix multiplication|tensor cores?|colle
 ARXIV_ID = re.compile(r"(?:\d{4}\.\d{4,5}|[A-Za-z.-]+/\d{7})")
 PUBLISHERS = {"doi.org", "dl.acm.org", "ieeexplore.ieee.org", "aclanthology.org", "openreview.net",
               "proceedings.mlr.press", "proceedings.neurips.cc", "papers.nips.cc", "papers.neurips.cc",
-              "www.usenix.org", "usenix.org", "www.jmlr.org", "jmlr.org"}
+              "www.usenix.org", "usenix.org", "neurips.cc", "icml.cc", "conf.researchr.org",
+              "www.jmlr.org", "jmlr.org"}
 
 
 class AnnualPaperWarning(UserWarning):
@@ -64,6 +68,8 @@ def paper_since(end):
 
 
 def paper_key(url):
+    if "#:~:text=" in url and "arxiv.org/" not in url:
+        return url
     url = url.split("#", 1)[0]
     arxiv = re.fullmatch(r"https?://arxiv\.org/(?:abs|html)/(" + ARXIV_ID.pattern + r")(?:v\d+)?/?", url, re.I)
     if arxiv:
@@ -77,6 +83,8 @@ def hardware_kernel(text):
 
 def _relevant(title, body):
     text = f"{title} {body}".replace("‑", "-").replace("–", "-")
+    if re.search(r"\b(?:hi(?:float|f)4|fp[48]|nvfp4|mxfp[48]|fsdp|all.?gather|context parallelism)\b", title, re.I):
+        return True
     if MODEL.search(text):
         if (SYSTEM.search(text) or KEYWORDS["数值格式"].search(text) or KEYWORDS["推理环节"].search(text)
                 or (ROLLOUT.search(text) and RL_SYSTEM.search(text))):
@@ -101,6 +109,10 @@ def _read(url):
             if attempt or error.code not in {429, 502, 503, 504} or not delay.isdigit() or int(delay) > 60:
                 raise
             time.sleep(int(delay))
+        except (OSError, HTTPException):
+            if attempt:
+                raise
+            time.sleep(1)
 
 
 class _AbstractPage(HTMLParser):
@@ -262,7 +274,7 @@ def _published_papers(start, end):
             source = location.get("source") or {}
             venue = CCF_A_VENUES.get((source.get("id") or "").rsplit("/", 1)[-1])
             kind = {"conference": "会议论文", "journal": "期刊论文"}.get(source.get("type"))
-            if not venue or not kind or not location.get("is_published"):
+            if not venue or venue != label or not kind or not location.get("is_published"):
                 continue
             if work["type"] not in {"article", "conference-paper", "proceedings-article", "journal-article"}:
                 continue
@@ -334,9 +346,28 @@ def collect_papers(start, end):
     if start.utcoffset() is None or end.utcoffset() is None or start >= end:
         raise ValueError("Expected an increasing timezone-aware window")
     since = paper_since(end)
+    # Finish every official lookup before starting any secondary index request.
+    editions = [(venue, year) for venue in CONFERENCES if venue in LISTS
+                for year in range(since.year, end.year + 2)]
+    official = {}
+    missing = [f"{venue} 未配置官网入口" for venue in CONFERENCES if venue not in LISTS]
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        jobs = {(venue, year): pool.submit(official_list, venue, year, _read, end)
+                for venue, year in editions}
+        for (venue, year), job in jobs.items():
+            try:
+                rows = job.result()
+            except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError) as error:
+                missing.append(f"{venue} {year}（{error}）")
+                continue
+            for row in rows:
+                official[venue, year, title_key(row["title"])] = dict(row, source=venue, year=year, body="")
+    if missing:
+        warnings.warn("以下届次未取得官网名单，需补查：" + "、".join(missing), AnnualPaperWarning)
+
     results, failures = [], []
     warning = AnnualPaperWarning
-    feeds = [("会刊论文", _published_papers, since)]
+    feeds = [("OpenAlex 会刊补查", _published_papers, since)]
     if CATEGORIES:
         feeds.extend([("arXiv 年度检索", _annual_preprints, since),
                       ("arXiv 近期版本", _recent_preprints, max(start, since))])
@@ -347,8 +378,33 @@ def collect_papers(start, end):
             failures.append(f"{label}检索未完成（{error}）")
             if collect is _recent_preprints:
                 warning = UserWarning
-    if len(failures) == len(feeds):
+    if not official and len(failures) == len(feeds):
         raise RuntimeError("；".join(failures))
     if failures:
         warnings.warn("、".join(failures) + "。本期论文覆盖有限。", warning)
-    return results
+    papers = []
+    for item in results:
+        if item["source"] in CONFERENCES or item["status"] == "CCF A 类会议论文":
+            key = item["source"], int(item["date"][:4]), title_key(item["title"])
+            match = official.get(key)
+            if match:
+                match.update(body=item["body"], date=item["date"], date_source=item["url"],
+                             publication_url=item["url"], preprint=item.get("preprint"))
+                if "#:~:text=" in match["url"]:
+                    match["url"] = item["url"]
+                continue
+            item.update(review="仅 OpenAlex 命中，需查主会录用记录", status="待核实", ccf_a=False)
+        papers.append(item)
+    for item in official.values():
+        if not _relevant(item["title"], item["body"]):
+            continue
+        if not item["date"]:
+            item.setdefault("review", "官网已列出，需核实正式发表日或录用日")
+        elif not since <= datetime.fromisoformat(item["date"]) <= end:
+            continue
+        if item.get("review"):
+            item.update(status="待核实", ccf_a=False)
+        else:
+            item.update(status="CCF A 类会议论文", ccf_a=True)
+        papers.append(item)
+    return papers

@@ -40,7 +40,7 @@ class PaperRelevanceTest(unittest.TestCase):
             shutil.copytree(ROOT / "scripts", checkout / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
             (checkout / "PROMPT.md").write_text(
                 "# 周报提示词\n\n## 检索方法\n\n论文扫描 cs.IR。\n"
-                "- A 类会议主会包括 [ExampleConf](https://openalex.org/S1234)。\n"
+                "- A 类会议主会包括 [ExampleConf](https://openalex.org/S1234)、OSDI。\n"
                 "其他来源包括 [OtherConf](https://openalex.org/S9999)。\n"
                 "| 维度 | 关键词 |\n| --- | --- |\n| 数值格式 | ExampleFormat |\n"
                 "| 训练环节 | example training |\n| 推理环节 | example serving |\n| 硬件与生态 | ExampleChip |\n"
@@ -50,7 +50,7 @@ class PaperRelevanceTest(unittest.TestCase):
 from datetime import datetime, timezone
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
-import digest, papers, upstream
+import digest, papers, upstream, warnings
 
 assert digest.ISSUE_SIZE == upstream.ISSUE_SIZE == 8
 
@@ -60,8 +60,10 @@ def read(url):
     if "export.arxiv.org" in url:
         return b'<feed><totalResults>0</totalResults></feed>'
     return b'<OAI-PMH><error code="noRecordsMatch"/></OAI-PMH>'
-with patch.object(papers, "_read", side_effect=read) as api:
+with warnings.catch_warnings(record=True) as notices, patch.object(papers, "_read", side_effect=read) as api:
     papers.collect_papers(datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 2, tzinfo=timezone.utc))
+assert any("ExampleConf 未配置官网入口" in str(w.message) for w in notices)
+assert any("osdi26/technical-sessions" in call.args[0] for call in api.call_args_list)
 queries = [parse_qs(urlsplit(call.args[0]).query) for call in api.call_args_list]
 assert [q["set"] for q in queries if "set" in q] == [["cs:cs:IR"]]
 assert any("primary_location.source.id:S1234" in q.get("filter", [""])[0] for q in queries)
@@ -78,13 +80,102 @@ assert digest.rank(dict(item, title="GEMM kernels for ExampleChip", source="arXi
 """
             subprocess.run([sys.executable, "-c", check], cwd=checkout / "scripts", check=True)
 
-    def test_current_prompt_only_queries_conference_and_journal_sources(self):
-        with patch.object(papers, "_read", return_value=b'{"results":[]}') as api:
+    def test_all_conferences_are_checked_before_openalex_even_on_failure(self):
+        self.assertEqual(set(papers.CONFERENCES), set(papers.LISTS))
+        calls = []
+
+        def read(url):
+            calls.append(url)
+            if url.startswith("https://api.openalex.org/"):
+                return b'{"results":[]}'
+            raise OSError("offline")
+
+        with patch.object(papers, "_read", side_effect=read), self.assertWarnsRegex(papers.AnnualPaperWarning, "OSDI"):
             papers.collect_papers(datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 2, tzinfo=timezone.utc))
-        self.assertGreater(api.call_count, 0)
-        self.assertTrue(all("primary_location.source.id" in call.args[0] for call in api.call_args_list))
+        split = next(i for i, url in enumerate(calls) if "api.openalex.org" in url)
+        for template in papers.LISTS.values():
+            self.assertIn(template.format(year=2026, yy="26", micro=59), calls[:split])
+        self.assertTrue(all("primary_location.source.id" in url for url in calls[split:]))
         self.assertIn("TPDS", papers.CCF_A_VENUES.values())
-        self.assertIn("OSDI", papers.CCF_A_VENUES.values())
+
+    def test_main_decisions_survive_openalex_outage_and_respect_cutoff(self):
+        event = dict(name="FP4 RL training", sourceurl="https://openreview.net/group?id=NeurIPS.cc/2026/Conference",
+                     paper_url="https://openreview.net/forum?id=1",
+                     virtualsite_url="/virtual/2026/poster/1", decision="Accept (poster)")
+        other = dict(event, paper_url=None)
+        events = [event, dict(event, name="FP4 RL oral", virtualsite_url="/virtual/2026/oral/2"),
+                  dict(other, sourceurl=event["sourceurl"] + "/Workshop", name="FP4 workshop"),
+                  dict(other, decision="Reject", name="FP4 rejected"),
+                  dict(other, sourceurl=event["sourceurl"].replace("Conference", "Position_Paper_Track"), name="FP4 position")]
+
+        def read(url):
+            if "/2026/Dates" in url:
+                return b"""<td title="Paper Author Notifications">Date</td><td><span>Sep 24 '26 (Anywhere on Earth)</span>"""
+            if "neurips-2026" in url:
+                return json.dumps(dict(count=len(events), results=events)).encode()
+            raise OSError("offline")
+
+        start = datetime(2026, 9, 20, tzinfo=timezone.utc)
+        self.assertEqual(papers.official_list("NeurIPS", 2026, read, start), [])
+        with patch.object(papers, "CONFERENCES", ["NeurIPS"]), patch.object(papers, "_read", side_effect=read), \
+             patch.object(papers, "_published_papers", side_effect=RuntimeError("offline")), self.assertWarns(papers.AnnualPaperWarning):
+            items = papers.collect_papers(start, datetime(2026, 10, 1, tzinfo=timezone.utc))
+        self.assertEqual([item["title"] for item in items], [event["name"]])
+        self.assertEqual(items[0]["acceptance_url"], "https://neurips.cc/virtual/2026/poster/1")
+        self.assertNotIn("review", items[0])
+
+    def test_early_acceptance_and_shared_list_links(self):
+        html = b"""<title>HPCA 2027</title><td>Notification</td><td>November 6 2026</td>
+        <h3>Accepted Papers</h3><h4><a href="#x" class="anchor-link">FP4 LLM training</a></h4>
+        <h4><a href="#y" class="anchor-link">NVFP4 quantization</a></h4>"""
+        with tempfile.TemporaryDirectory() as directory, patch.object(digest, "REPORTS", Path(directory)), \
+             patch.object(papers, "CONFERENCES", ["HPCA"]), patch.object(digest, "collect_upstream", return_value=[]), \
+             patch.object(papers, "_read", return_value=html), patch.object(papers, "_published_papers", return_value=[]):
+            bundle = Path(directory) / "out.json"
+            digest.collect(bundle, "2026-12-21T09:00:00+08:00")
+            result = json.loads(bundle.read_text())
+        self.assertTrue(any("HPCA 2026" in note for note in result["notes"]))
+        self.assertEqual([p["year"] for p in result["items"]], [2027])
+        self.assertEqual([p["title"] for p in result["paper_reserve"]], ["NVFP4 quantization"])
+        self.assertNotEqual(papers.paper_key(result["items"][0]["url"]),
+                            papers.paper_key(result["paper_reserve"][0]["url"]))
+
+    def test_conditional_acceptance_needs_final_confirmation(self):
+        page = b'conditional on the approval<li><b>LLM training</b></li><li><b>LLM serving</b></li>'
+        schedule = b'<li>LLM training [<a href="https://dl.acm.org/doi/10.1145/example">paper</a>]'
+        rows = papers.official_list("SOSP", 2026, lambda url: schedule if "schedule" in url else page,
+                                    datetime(2026, 12, 21, tzinfo=timezone.utc))
+        self.assertNotIn("review", rows[0])
+        self.assertIn("有条件录用", rows[1]["review"])
+
+    def test_acl_requires_long_volume_and_program_excludes_industry(self):
+        end = datetime(2026, 12, 21, tzinfo=timezone.utc)
+        main = b'<p><strong>Long</strong><br /><em>A</em></p><p><strong>Short</strong><br /><em>B</em></p>'
+        volume = b'<a href="/2026.acl-long.1/">Long</a><a href="/2026.acl-short.1/">Short</a>'
+        acl = papers.official_list("ACL", 2026, lambda url: volume if "anthology" in url else main, end)
+        self.assertEqual([item["title"] for item in acl], ["Long"])
+        program = (b'<h4 class="panel-title">Session 1A</h4><div class="paper-title">Main</div>'
+                   b'<h4 class="panel-title">Session 2B Industry</h4><div class="paper-title">Industry</div>')
+        for venue in ("ASPLOS", "ISCA", "MICRO"):
+            self.assertEqual([p["title"] for p in papers.official_list(venue, 2026, lambda url: program, end)], ["Main"])
+
+    def test_merge_keeps_official_link_and_separates_unverified_records(self):
+        page = b'<li><b>FP4: LLM Training</b><br /><li><b>FP8 LLM inference</b><br />'
+        published = dict(title="FP4 LLM training", source="SOSP", status="CCF A 类会议论文", ccf_a=True,
+                         body="LLM training", url="https://doi.org/10.1234/fp4", date="2026-09-10T00:00:00+08:00")
+        extra = dict(published, title="Other LLM inference", url="https://doi.org/10.1234/other")
+        with tempfile.TemporaryDirectory() as directory, patch.object(digest, "REPORTS", Path(directory)), \
+             patch.object(papers, "CONFERENCES", ["SOSP"]), patch.object(digest, "collect_upstream", return_value=[]), \
+             patch.object(papers, "_read", side_effect=lambda url: page if "/2026/" in url else b""), \
+             patch.object(papers, "_published_papers", return_value=[published, extra]):
+            bundle = Path(directory) / "out.json"
+            digest.collect(bundle, "2026-12-21T09:00:00+08:00")
+            result = json.loads(bundle.read_text())
+        self.assertEqual([p["title"] for p in result["items"]], ["FP4: LLM Training"])
+        self.assertIn("sigops.org", result["items"][0]["acceptance_url"])
+        self.assertEqual(result["items"][0]["publication_url"], published["url"])
+        self.assertCountEqual([p["title"] for p in result["paper_review"]], ["FP8 LLM inference", extra["title"]])
+        self.assertTrue(all(not p["ccf_a"] for p in result["paper_review"]))
 
     def test_publication_venue_and_date_come_from_the_published_record(self):
         start, end = datetime(2025, 11, 26, tzinfo=timezone.utc), datetime(2026, 11, 26, tzinfo=timezone.utc)
