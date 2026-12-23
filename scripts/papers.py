@@ -261,9 +261,10 @@ def _published_papers(start, end):
             location = work.get("primary_location") or {}
             source = location.get("source") or {}
             venue = CCF_A_VENUES.get((source.get("id") or "").rsplit("/", 1)[-1])
-            if not venue or source.get("type") != "conference" or not location.get("is_published"):
+            kind = {"conference": "会议论文", "journal": "期刊论文"}.get(source.get("type"))
+            if not venue or not kind or not location.get("is_published"):
                 continue
-            if work["type"] not in {"article", "conference-paper", "proceedings-article"}:
+            if work["type"] not in {"article", "conference-paper", "proceedings-article", "journal-article"}:
                 continue
             when = datetime.fromisoformat(work["publication_date"]).replace(tzinfo=end.tzinfo)
             if not start <= when <= end:
@@ -287,7 +288,7 @@ def _published_papers(start, end):
                          r"posters?|technical briefs?|summar(?:y|ies))\b", track, re.I):
                 continue
             paper = {"title": title, "body": body[:2200], "url": url, "date": when.isoformat(),
-                     "source": venue, "status": "CCF A 类会议论文", "ccf_a": True}
+                     "source": venue, "status": "CCF A 类" + kind, "ccf_a": True}
             for copy in work.get("locations") or []:
                 key = paper_key(copy.get("landing_page_url") or "")
                 if key.startswith("https://arxiv.org/abs/") and ARXIV_ID.fullmatch(key.split("/abs/")[1]):
@@ -335,7 +336,7 @@ def collect_papers(start, end):
     since = paper_since(end)
     results, failures = [], []
     warning = AnnualPaperWarning
-    feeds = [("主会论文", _published_papers, since)]
+    feeds = [("会刊论文", _published_papers, since)]
     if CATEGORIES:
         feeds.extend([("arXiv 年度检索", _annual_preprints, since),
                       ("arXiv 近期版本", _recent_preprints, max(start, since))])

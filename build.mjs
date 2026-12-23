@@ -60,12 +60,16 @@ for (const file of files) {
     const kind = status === "已合并" ? "PR" : status === "未合并" ? "待合并 PR" : source === "arXiv" || status.endsWith("论文") ? "论文" : status.includes("发布") ? "版本发布" : "";
     // Preserve editions archived under the earlier preprint policy.
     if (issue.date > "2026-12-21" && (kind === "论文" || /预印本|修订版|录用|会议|期刊/.test(status))) {
-      const evidence = story.body.flatMap(block => block.tokens ?? [])
-        .find(token => token.type === "link" && token.text === "录用依据");
-      if (status !== "CCF A 类会议论文" || !/^.+\s\d{4}$/.test(source) || /arxiv|workshop|findings/i.test(source) ||
-          !/^https:\/\//.test(evidence?.href) || /(^|\.)arxiv\.org$/i.test(new URL(evidence.href).hostname) ||
-          /doi\.org\/10\.48550\/arxiv\./i.test(evidence.href)) {
-        throw new Error(`${file}「${story.title}」需要会议名和年份、CCF A 类会议论文状态及官方录用依据链接`);
+      const links = [];
+      marked.walkTokens(story.body, token => {
+        if (token.type === "link") links.push(token);
+      });
+      const evidence = links.find(link => link.text === "录用依据");
+      if (!["CCF A 类会议论文", "CCF A 类期刊论文"].includes(status) ||
+          !/^.+\s\d{4}$/.test(source) || /arxiv|workshop|findings/i.test(source) ||
+          !URL.canParse(evidence?.href) || new URL(evidence.href).protocol !== "https:" ||
+          links.some(link => /arxiv\.org|10\.48550\/arxiv\./i.test(link.href))) {
+        throw new Error(`${file}「${story.title}」需要会刊名和年份、CCF A 类论文状态及官方录用依据，不得附预印本链接`);
       }
     }
     Object.assign(story, { date, source, status, topics, kind });

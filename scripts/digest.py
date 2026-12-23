@@ -177,13 +177,13 @@ def collect(bundle, until):
         print(f"来源暂缺 {failure}")
     candidates = []
     since = paper_since(end)
-    notes.insert(0, f"论文回看 {since:%Y-%m-%d} 至 {end:%Y-%m-%d}，只收录 CCF A 类会议主会长文，逐篇核验并附官方录用依据。")
+    notes.insert(0, f"论文回看 {since:%Y-%m-%d} 至 {end:%Y-%m-%d}，只收录 CCF A 类会议主会长文和 CCF A 类期刊论文，逐篇核验并附官方录用依据。")
     discovered.sort(key=lambda c: c["date"], reverse=True)
     paper_titles = set()
     for item in discovered:
         event = parsed(item["date"])
         paper = is_paper(item)
-        if paper and (item["status"] != "CCF A 类会议论文" or not item.get("ccf_a")):
+        if paper and (item["status"] not in {"CCF A 类会议论文", "CCF A 类期刊论文"} or not item.get("ccf_a")):
             continue
         in_window = since <= event <= end if paper else starts["github"] < event <= end
         keys = {paper_key(item["url"])}

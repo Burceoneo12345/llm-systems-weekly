@@ -78,12 +78,13 @@ assert digest.rank(dict(item, title="GEMM kernels for ExampleChip", source="arXi
 """
             subprocess.run([sys.executable, "-c", check], cwd=checkout / "scripts", check=True)
 
-    def test_current_prompt_only_queries_main_conference_sources(self):
+    def test_current_prompt_only_queries_conference_and_journal_sources(self):
         with patch.object(papers, "_read", return_value=b'{"results":[]}') as api:
             papers.collect_papers(datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 2, tzinfo=timezone.utc))
         self.assertGreater(api.call_count, 0)
         self.assertTrue(all("primary_location.source.id" in call.args[0] for call in api.call_args_list))
-        self.assertNotIn("TPDS", papers.CCF_A_VENUES.values())
+        self.assertIn("TPDS", papers.CCF_A_VENUES.values())
+        self.assertIn("OSDI", papers.CCF_A_VENUES.values())
 
     def test_publication_venue_and_date_come_from_the_published_record(self):
         start, end = datetime(2025, 11, 26, tzinfo=timezone.utc), datetime(2026, 11, 26, tzinfo=timezone.utc)
@@ -97,11 +98,12 @@ assert digest.rank(dict(item, title="GEMM kernels for ExampleChip", source="arXi
         journal = {**location, "source": {"id": "https://openalex.org/S2", "type": "journal", "display_name": "TestJournal"},
                    "landing_page_url": "https://doi.org/10.1234/journal"}
         works = [work, dict(work, primary_location=workshop), dict(work, primary_location=journal, type="article"),
+                 dict(work, primary_location=dict(journal, is_published=False, landing_page_url="https://doi.org/10.1234/submitted"), type="article"),
                  dict(work, publication_date="2025-11-25", primary_location=dict(location, landing_page_url="https://doi.org/10.1234/old"))]
         with patch.object(papers, "CCF_A_VENUES", {"S1": "TestConf", "S2": "TestJournal"}), \
              patch.object(papers, "_read", return_value=json.dumps({"results": works}).encode()):
             selected = papers._published_papers(start, end)
-        self.assertEqual([p["status"] for p in selected], ["CCF A 类会议论文"])
+        self.assertEqual([p["status"] for p in selected], ["CCF A 类会议论文", "CCF A 类期刊论文"])
         self.assertEqual(selected[0]["preprint"], "https://arxiv.org/abs/2601.00001")
         leap = datetime(2024, 2, 29, 9, tzinfo=timezone.utc)
         self.assertEqual(papers.paper_since(leap), datetime(2023, 2, 28, tzinfo=timezone.utc))
@@ -268,8 +270,9 @@ class BalancedSelectionTest(unittest.TestCase):
         old = dict(self.paper(5, 100), date="2025-11-25T23:59:59+08:00")
         future = dict(self.paper(6, 100), date="2026-11-26T09:01:00+08:00")
         old_pr = dict(self.code(19, 100), date="2026-03-10T00:00:00Z")
-        selected, _ = self.select([preprint, journal, workshop, published, old, future, old_pr])
-        self.assertEqual([item["url"] for item in selected], [published["url"]])
+        other = dict(self.paper(7, 100), source="Other", status="期刊论文", ccf_a=False)
+        selected, _ = self.select([preprint, journal, workshop, published, old, future, old_pr, other])
+        self.assertEqual([item["url"] for item in selected], [journal["url"], published["url"]])
 
     def test_lower_ranked_candidates_fill_a_short_class_before_topping_up(self):
         items = ([self.code(n, 40 - n) for n in range(13)] + [self.paper(n, 35 - n) for n in range(13)]
